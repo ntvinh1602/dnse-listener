@@ -34,6 +34,8 @@ function loadConfig() {
     dnseApiSecret: requireEnv("DNSE_API_SECRET"),
     supabaseUrl: requireEnv("SUPABASE_URL").replace(/\/$/, ""),
     serviceRoleKey: requireEnv("SUPABASE_SERVICE_ROLE_KEY"),
+    trackerUrl: process.env.TRACKER_SUPABASE_URL?.replace(/\/$/, ""),
+    trackerKey: process.env.TRACKER_SUPABASE_SECRET_KEY,
     resolution: String(process.env.OHLC_RESOLUTION ?? "1").trim(),
     refreshMs: parsePositiveInteger(
       "REFRESH_MS",
@@ -68,6 +70,8 @@ const sink = createIntradaySink({
 const orderSink = createOrderSink({
   supabaseUrl: config.supabaseUrl,
   serviceRoleKey: config.serviceRoleKey,
+  trackerUrl: config.trackerUrl,
+  trackerKey: config.trackerKey,
   logger: logger.child({ component: "order_sink" }),
   notify: telegram.send,
 })

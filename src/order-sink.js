@@ -35,10 +35,56 @@ export function toOrderEventRow(message) {
 export function createOrderSink({
   supabaseUrl,
   serviceRoleKey,
+  trackerUrl,
+  trackerKey,
   logger,
   notify,
 }) {
   let lastNotifiedAt = 0
+  let lastTrackerNotification = 0
+
+  if (Boolean(trackerUrl) !== Boolean(trackerKey)) {
+    logger.error("order_sink.tracker_config_incomplete")
+  }
+
+  async function forwardToTracker(order) {
+    const headers = { apikey: trackerKey, "Content-Type": "application/json" }
+    if (!trackerKey.startsWith("sb_secret_")) {
+      headers.Authorization = `Bearer ${trackerKey}`
+    }
+
+    let failure
+    for (let attempt = 1; attempt <= MAX_UPSERT_ATTEMPTS; attempt += 1) {
+      try {
+        const response = await fetch(`${trackerUrl}/rest/v1/rpc/ingest_dnse_order`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ p_order: order }),
+          signal: AbortSignal.timeout(10000),
+        })
+        const result = await response.json()
+        if (response.ok && ["posted", "ignored"].includes(result.status)) {
+          logger.info("order_sink.tracker_result", { id: order.id, status: result.status })
+          return
+        }
+        failure = result.error ?? result.message ?? `HTTP ${response.status}`
+        if (response.ok || (response.status < 500 && response.status !== 429)) {
+          break
+        }
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error)
+      }
+      if (attempt < MAX_UPSERT_ATTEMPTS) {
+        await sleep(RETRY_DELAYS_MS[attempt - 1])
+      }
+    }
+
+    logger.error("order_sink.tracker_failed", { id: order.id, error: failure })
+    if (Date.now() - lastTrackerNotification > ORDER_NOTIFY_COOLDOWN_MS) {
+      lastTrackerNotification = Date.now()
+      void notify(`[DNSE] Tracker did not post order #${order.id}: ${failure}`)
+    }
+  }
 
   async function upsertOrderEvent(message) {
     let row
@@ -60,6 +106,7 @@ export function createOrderSink({
     }
 
     if (row.order_status === "Filled") {
+      let chargesVerified = false
       try {
         const details = await getOrderDetails(row.account_no, row.id)
         const fillQty = row.fill_quantity
@@ -68,6 +115,9 @@ export function createOrderSink({
         row.fee =
           details.feeRate * fillQty * avgPrice +
           (row.side === "sell" ? fillQty * 0.3 : 0)
+        chargesVerified = [details.taxRate, details.feeRate].every(
+          (rate) => rate != null && rate !== "" && Number.isFinite(Number(rate)) && Number(rate) >= 0,
+        )
         logger.debug("order_sink.tax_fee_enriched", {
           id: row.id,
           symbol: row.symbol,
@@ -80,6 +130,24 @@ export function createOrderSink({
           symbol: row.symbol,
           error_message:
             error instanceof Error ? error.message : "Unknown error",
+        })
+      }
+
+      const order = message.order ?? message
+      if (trackerUrl && trackerKey
+        && (order.marketType == null || order.marketType === "STOCK")
+        && (order.orderCategory == null || order.orderCategory === "NORMAL")) {
+        void forwardToTracker({
+          id: row.id,
+          account_no: row.account_no,
+          symbol: row.symbol,
+          side: ["NB", "NS"].includes(order.side) ? row.side : null,
+          order_status: row.order_status,
+          modified_date: row.modified_date,
+          fill_quantity: row.fill_quantity,
+          avg_price: row.avg_price,
+          fee: chargesVerified ? row.fee : null,
+          tax: chargesVerified ? row.tax : null,
         })
       }
     }

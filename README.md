@@ -30,6 +30,9 @@ REFRESH_MS=300000
 HEARTBEAT_MS=25000
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
+# Optional second destination for fully filled stock orders
+TRACKER_SUPABASE_URL=https://<tracker-project>.supabase.co
+TRACKER_SUPABASE_SECRET_KEY=...
 ```
 
 Set permissions with:
