@@ -6,6 +6,11 @@ Subscribes to two WebSocket channels on a single connection:
 - `ohlc_closed` — 1-minute OHLC bars → `m1_intraday_close`
 - `order.STOCK.json` — real-time stock order events → `dnse_order_events`
 
+When a tracker destination is configured, the listener also subscribes to
+one-minute and daily closed bars for the tracker’s active Vietnamese stocks
+and ETFs. Minute bars update the current session's price. A closed daily
+bar finalizes the price.
+
 ## Files
 
 - `src/index.js`: bootstrap, config, message routing, symbol refresh loop
@@ -30,7 +35,7 @@ REFRESH_MS=300000
 HEARTBEAT_MS=25000
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_CHAT_ID=...
-# Optional second destination for fully filled stock orders
+# Optional second destination for fully filled stock orders and closing prices
 TRACKER_SUPABASE_URL=https://<tracker-project>.supabase.co
 TRACKER_SUPABASE_SECRET_KEY=...
 ```

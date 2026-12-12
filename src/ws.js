@@ -335,58 +335,26 @@ export function createDnseWsClient({
     }
   }
 
-  function subscribe(symbols) {
-    if (!isLive()) {
-      return false
-    }
+  function updateSymbolSubscription(action, symbols, channelName) {
+    if (!isLive()) return false
 
     const normalizedSymbols = normalizeSymbols(symbols)
-    if (normalizedSymbols.length === 0) {
-      return false
-    }
+    const channel = channelName ?? channels.find((ch) => ch.name.startsWith("ohlc_closed"))?.name
+    if (!channel || normalizedSymbols.length === 0) return false
 
-    const ohlcChannel = channels.find((ch) => ch.name.startsWith("ohlc_closed"))
-    if (!ohlcChannel) {
-      return false
-    }
-
-    logger.info("ws.subscription_send", {
-      action: "subscribe",
-      channel: ohlcChannel.name,
-      symbols: normalizedSymbols,
-    })
-
+    logger.info("ws.subscription_send", { action, channel, symbols: normalizedSymbols })
     return sendJson({
-      action: "subscribe",
-      channels: [{ name: ohlcChannel.name, symbols: normalizedSymbols }],
+      action,
+      channels: [{ name: channel, symbols: normalizedSymbols }],
     })
   }
 
-  function unsubscribe(symbols) {
-    if (!isLive()) {
-      return false
-    }
+  function subscribe(symbols, channelName) {
+    return updateSymbolSubscription("subscribe", symbols, channelName)
+  }
 
-    const normalizedSymbols = normalizeSymbols(symbols)
-    if (normalizedSymbols.length === 0) {
-      return false
-    }
-
-    const ohlcChannel = channels.find((ch) => ch.name.startsWith("ohlc_closed"))
-    if (!ohlcChannel) {
-      return false
-    }
-
-    logger.info("ws.subscription_send", {
-      action: "unsubscribe",
-      channel: ohlcChannel.name,
-      symbols: normalizedSymbols,
-    })
-
-    return sendJson({
-      action: "unsubscribe",
-      channels: [{ name: ohlcChannel.name, symbols: normalizedSymbols }],
-    })
+  function unsubscribe(symbols, channelName) {
+    return updateSymbolSubscription("unsubscribe", symbols, channelName)
   }
 
   function start() {

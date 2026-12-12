@@ -7,6 +7,7 @@ import { SubscriptionRegistry } from "./subscriptions.js"
 import { fetchActiveSymbols } from "./symbols.js"
 import { createDnseWsClient } from "./ws.js"
 import { createTelegramNotifier } from "./telegram.js"
+import { createTrackerPriceSink } from "./tracker-prices.js"
 
 function requireEnv(name) {
   const value = process.env[name]
@@ -54,7 +55,6 @@ function loadConfig() {
 
 const config = loadConfig()
 const logger = createLogger({ service: "dnse-listener" })
-const registry = new SubscriptionRegistry()
 const telegram = createTelegramNotifier({
   botToken: config.telegramBotToken,
   chatId: config.telegramChatId,
@@ -76,11 +76,29 @@ const orderSink = createOrderSink({
   notify: telegram.send,
 })
 
+const trackerPrices = createTrackerPriceSink({
+  url: config.trackerUrl,
+  key: config.trackerKey,
+  logger: logger.child({ component: "tracker_prices" }),
+  notify: telegram.send,
+})
+
+const legacyChannel = `ohlc_closed.${config.resolution}.json`
 const channels = [
-  { name: `ohlc_closed.${config.resolution}.json` },
+  { name: legacyChannel },
   { name: "order.STOCK.json" },
 ]
 
+const trackerChannels = trackerPrices
+  ? ["ohlc_closed.1.json", "ohlc_closed.1D.json"]
+  : []
+const subscriptions = new Map(
+  [...new Set([legacyChannel, ...trackerChannels])].map((channel) => [
+    channel, new SubscriptionRegistry(),
+  ]),
+)
+let logbookSymbols = null
+let trackerSymbols = new Set()
 let refreshTimer = null
 let shuttingDown = false
 
@@ -92,7 +110,15 @@ const wsClient = createDnseWsClient({
   logger: logger.child({ component: "ws" }),
   onMessage(message) {
     if (message.T === "bc") {
-      void sink.upsertIntradayClose(message)
+      const symbol = String(message.symbol ?? "").trim().toUpperCase()
+      const resolution = String(message.resolution ?? config.resolution).toUpperCase()
+      if (resolution === config.resolution.toUpperCase()
+        && (!trackerSymbols.has(symbol) || !logbookSymbols || logbookSymbols.has(symbol))) {
+        void sink.upsertIntradayClose(message)
+      }
+      if (trackerPrices && trackerSymbols.has(symbol)) {
+        void trackerPrices.upsert(message, resolution)
+      }
       return
     }
 
@@ -105,45 +131,48 @@ const wsClient = createDnseWsClient({
   onReady() {
     wsClient.subscribeToChannels()
 
-    const symbols = registry.getDesiredSymbols()
-    if (symbols.length === 0) {
-      logger.info("subscriptions.idle")
-      return
+    for (const [channel, registry] of subscriptions) {
+      const symbols = registry.getDesiredSymbols()
+      if (symbols.length > 0) wsClient.subscribe(symbols, channel)
     }
-
-    wsClient.subscribe(symbols)
-    logger.info("subscriptions.replayed", {
-      symbol_count: symbols.length,
-      symbols,
-    })
   },
 })
 
 async function refreshSymbols(reason) {
-  const symbols = await fetchActiveSymbols({
-    supabaseUrl: config.supabaseUrl,
-    serviceRoleKey: config.serviceRoleKey,
-    logger: logger.child({ component: "symbols" }),
-  })
-  const { desired, add, remove } = registry.replaceDesired(symbols)
+  const [logbook, tracker] = await Promise.allSettled([
+    fetchActiveSymbols({
+      supabaseUrl: config.supabaseUrl,
+      serviceRoleKey: config.serviceRoleKey,
+      logger: logger.child({ component: "symbols" }),
+    }),
+    trackerPrices?.fetchSymbols() ?? [],
+  ])
 
-  logger.info("subscriptions.reconciled", {
-    reason,
-    desired_count: desired.length,
-    add_count: add.length,
-    remove_count: remove.length,
-  })
-
-  if (!wsClient.isLive()) {
-    return
+  if (logbook.status === "fulfilled") {
+    logbookSymbols = new Set(logbook.value)
+  } else {
+    logger.error("symbols.logbook_refresh_failed", logbook.reason)
+  }
+  if (tracker.status === "fulfilled") {
+    trackerSymbols = new Set(tracker.value)
+  } else {
+    logger.error("symbols.tracker_refresh_failed", tracker.reason)
   }
 
-  if (remove.length > 0) {
-    wsClient.unsubscribe(remove)
-  }
-
-  if (add.length > 0) {
-    wsClient.subscribe(add)
+  for (const [channel, registry] of subscriptions) {
+    const desiredSymbols = []
+    if (channel === legacyChannel) desiredSymbols.push(...(logbookSymbols ?? []))
+    if (trackerChannels.includes(channel)) desiredSymbols.push(...trackerSymbols)
+    const { desired, add, remove } = registry.replaceDesired(desiredSymbols)
+    logger.info("subscriptions.reconciled", {
+      reason,
+      channel,
+      desired_count: desired.length,
+      add_count: add.length,
+      remove_count: remove.length,
+    })
+    if (remove.length > 0) wsClient.unsubscribe(remove, channel)
+    if (add.length > 0) wsClient.subscribe(add, channel)
   }
 }
 
