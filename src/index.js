@@ -116,7 +116,8 @@ const wsClient = createDnseWsClient({
         && (!trackerSymbols.has(symbol) || !logbookSymbols || logbookSymbols.has(symbol))) {
         void sink.upsertIntradayClose(message)
       }
-      if (trackerPrices && trackerSymbols.has(symbol)) {
+      if (trackerPrices && (trackerSymbols.has(symbol)
+        || (symbol === "VNINDEX" && resolution === "1D"))) {
         void trackerPrices.upsert(message, resolution)
       }
       return
@@ -162,7 +163,10 @@ async function refreshSymbols(reason) {
   for (const [channel, registry] of subscriptions) {
     const desiredSymbols = []
     if (channel === legacyChannel) desiredSymbols.push(...(logbookSymbols ?? []))
-    if (trackerChannels.includes(channel)) desiredSymbols.push(...trackerSymbols)
+    if (trackerChannels.includes(channel)) {
+      desiredSymbols.push(...trackerSymbols)
+      if (channel === "ohlc_closed.1D.json") desiredSymbols.push("VNINDEX")
+    }
     const { desired, add, remove } = registry.replaceDesired(desiredSymbols)
     logger.info("subscriptions.reconciled", {
       reason,

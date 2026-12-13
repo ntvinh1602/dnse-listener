@@ -2,11 +2,11 @@ const RETRY_DELAYS_MS = [250, 750]
 const ALERT_COOLDOWN_MS = 30 * 60 * 1000
 
 export function toTrackerPrice(bar, resolution) {
-  if (bar.type !== "STOCK" || !["1", "1D"].includes(resolution)) {
-    return null
-  }
-
   const symbol = String(bar.symbol ?? "").trim().toUpperCase()
+  const isBenchmark = bar.type === "INDEX" && symbol === "VNINDEX" && resolution === "1D"
+  const isStock = bar.type === "STOCK" && ["1", "1D"].includes(resolution)
+  if (!isBenchmark && !isStock) return null
+
   const close = Number(bar.close)
   const barTime = Number(bar.time)
   if (!symbol || !Number.isFinite(close) || close <= 0
@@ -18,7 +18,7 @@ export function toTrackerPrice(bar, resolution) {
     p_symbol: symbol,
     p_bar_at: new Date(barTime * 1000).toISOString(),
     // DNSE stock candles quote thousands of VND. The tracker stores VND.
-    p_close_vnd: Math.round(close * 1000),
+    p_close_vnd: isBenchmark ? close : Math.round(close * 1000),
     p_resolution: resolution,
   }
 }
